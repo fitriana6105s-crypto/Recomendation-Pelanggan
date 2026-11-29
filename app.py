@@ -136,7 +136,7 @@ with st.sidebar:
     data_source = uploaded if uploaded is not None else "telco_churn.csv"
 
     try:
-        df = prepare_data(uploaded)
+        df = prepare_data(data_source)
         if len(df) <= k:
             st.error("Jumlah baris data harus lebih besar daripada jumlah cluster.")
             return
