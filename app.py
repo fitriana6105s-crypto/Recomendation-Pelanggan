@@ -127,16 +127,13 @@ def recommendation(name):
 def main():
     st.title("📊 Telco Customer Segmentation")
     st.caption("Segmentasi pelanggan menggunakan K-Means untuk memahami perilaku, churn, dan nilai bisnis.")
-    with st.sidebar:
+with st.sidebar:
         st.header("Pengaturan")
         uploaded = st.file_uploader("Upload dataset CSV", type=["csv"])
         k = st.slider("Jumlah cluster (k)", min_value=2, max_value=8, value=4)
         st.caption("Fitur churn tidak digunakan dalam pembentukan cluster; churn hanya untuk evaluasi profil.")
 
-    if uploaded is None:
-        st.info("Silakan upload file **telco_churn.csv** pada panel kiri untuk memulai analisis.")
-        st.markdown("Dataset yang digunakan mengikuti format Telco Customer Churn (kolom seperti `customerID`, `tenure`, `MonthlyCharges`, `TotalCharges`, `Contract`, dan `Churn`).")
-        return
+    data_source = uploaded if uploaded is not None else "telco_churn.csv"
 
     try:
         df = prepare_data(uploaded)
