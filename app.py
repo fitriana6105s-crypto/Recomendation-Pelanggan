@@ -1,28 +1,34 @@
-import streamlit as st
-import pandas as pd
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
+import streamlit as st
 
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
-from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import silhouette_score
+from sklearn.preprocessing import StandardScaler
 
 st.set_page_config(page_title="Telco Customer Segmentation", page_icon="📊", layout="wide")
 sns.set_theme(style="whitegrid")
 
+DEFAULT_CSV = "telco_churn.csv"
+
 CLUSTER_FEATURES = [
     "tenure", "MonthlyCharges", "NumAddons", "ContractScore",
-    "HasInternet", "SeniorCitizen", "HasFamily"
+    "HasInternet", "SeniorCitizen", "HasFamily",
 ]
 ADDON_COLS = [
     "OnlineSecurity", "OnlineBackup", "DeviceProtection",
-    "TechSupport", "StreamingTV", "StreamingMovies"
+    "TechSupport", "StreamingTV", "StreamingMovies",
 ]
 
+
 def prepare_data(source):
+    if hasattr(source, "seek"):
+        source.seek(0)  # file upload Streamlit bisa sudah terbaca pada rerun
     df = pd.read_csv(source)
+
     required = ["customerID", "tenure", "MonthlyCharges", "TotalCharges",
                 "Contract", "InternetService", "SeniorCitizen", "Partner",
                 "Dependents", "Churn"]
@@ -35,26 +41,29 @@ def prepare_data(source):
     for c in ["tenure", "MonthlyCharges", "SeniorCitizen"]:
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df = df.dropna(subset=["tenure", "MonthlyCharges", "SeniorCitizen"])
+
     for c in ADDON_COLS:
         if c not in df.columns:
             df[c] = "No internet service"
     df["NumAddons"] = df[ADDON_COLS].apply(
         lambda col: col.astype(str).str.strip().eq("Yes").astype(int)
     ).sum(axis=1)
+
     df["ContractScore"] = df["Contract"].map({
         "Month-to-month": 0, "One year": 1, "Two year": 2
     }).fillna(0)
-    df["HasInternet"] = (~df["InternetService"].astype(str).isin(["No", "nan"])).astype(int)
+    df["HasInternet"] = (~df["InternetService"].astype(str).str.strip().isin(["No", "nan"])).astype(int)
     df["HasFamily"] = (
-        df["Partner"].astype(str).eq("Yes") |
-        df["Dependents"].astype(str).eq("Yes")
+        df["Partner"].astype(str).str.strip().eq("Yes")
+        | df["Dependents"].astype(str).str.strip().eq("Yes")
     ).astype(int)
     df["ChurnFlag"] = df["Churn"].astype(str).str.strip().eq("Yes").astype(int)
     df["TenureGroup"] = pd.cut(
-        df["tenure"], bins=[-1, 12, 24, 48, 72],
-        labels=["0–12 bulan", "13–24 bulan", "25–48 bulan", "49–72 bulan"]
+        df["tenure"], bins=[-1, 12, 24, 48, np.inf],
+        labels=["0–12 bulan", "13–24 bulan", "25–48 bulan", "49+ bulan"],
     )
-    return df
+    return df.reset_index(drop=True)
+
 
 def cluster_data(df, k):
     scaler = StandardScaler()
@@ -67,6 +76,22 @@ def cluster_data(df, k):
     coords = pca.fit_transform(X)
     result["PC1"], result["PC2"] = coords[:, 0], coords[:, 1]
     return result, X, pca
+
+
+@st.cache_data(show_spinner=False)
+def evaluate_k(X, k_values):
+    rows = []
+    sample = min(5000, len(X))  # silhouette di-sample agar cepat pada data besar
+    for candidate_k in k_values:
+        model = KMeans(n_clusters=candidate_k, random_state=42, n_init=10)
+        labels = model.fit_predict(X)
+        rows.append({
+            "k": candidate_k,
+            "inertia": model.inertia_,
+            "silhouette": silhouette_score(X, labels, sample_size=sample, random_state=42),
+        })
+    return pd.DataFrame(rows)
+
 
 def make_profile(seg):
     rows = []
@@ -85,9 +110,10 @@ def make_profile(seg):
             "Pct_Fiber": g["InternetService"].eq("Fiber optic").mean() * 100,
             "Churn_Rate": g["ChurnFlag"].mean() * 100,
             "Pct_Internet": g["HasInternet"].mean() * 100,
-            "Pct_Keluarga": g["HasFamily"].mean() * 100
+            "Pct_Keluarga": g["HasFamily"].mean() * 100,
         })
     return pd.DataFrame(rows).set_index("Cluster")
+
 
 def name_clusters(profile):
     # Penamaan berbasis karakteristik dominan relatif antarklaster.
@@ -104,6 +130,7 @@ def name_clusters(profile):
         else:
             name = "Pelanggan Berkembang"
         names[idx] = name
+
     # Pastikan nama unik ketika dua cluster memenuhi aturan yang sama.
     counts = {}
     for k, v in names.items():
@@ -111,6 +138,7 @@ def name_clusters(profile):
         if counts[v] > 1:
             names[k] = f"{v} ({counts[v]})"
     return names
+
 
 def recommendation(name):
     n = name.lower()
@@ -124,18 +152,28 @@ def recommendation(name):
         return "Lakukan cross-sell internet secara bertahap dengan paket entry-level yang relevan."
     return "Uji penawaran bundling dan program engagement berdasarkan pola pemakaian serta riwayat layanan."
 
+
+def silhouette_label(value):
+    if value >= 0.5:
+        return "pemisahan cluster baik"
+    if value >= 0.25:
+        return "pemisahan cluster sedang"
+    return "pemisahan cluster lemah"
+
+
 def main():
     st.title("📊 Telco Customer Segmentation")
     st.caption("Segmentasi pelanggan menggunakan K-Means untuk memahami perilaku, churn, dan nilai bisnis.")
-with st.sidebar:
+
+    with st.sidebar:
         st.header("Pengaturan")
         uploaded = st.file_uploader("Upload dataset CSV", type=["csv"])
         k = st.slider("Jumlah cluster (k)", min_value=2, max_value=8, value=4)
         st.caption("Fitur churn tidak digunakan dalam pembentukan cluster; churn hanya untuk evaluasi profil.")
 
-data_source = uploaded if uploaded is not None else "telco_churn.csv"
+    data_source = uploaded if uploaded is not None else DEFAULT_CSV
 
-try:
+    try:
         df = prepare_data(data_source)
         if len(df) <= k:
             st.error("Jumlah baris data harus lebih besar daripada jumlah cluster.")
@@ -146,10 +184,15 @@ try:
         seg["Segmen"] = seg["Cluster"].map(names)
         prof["Segmen"] = prof.index.map(names)
         prof = prof.set_index("Segmen")
+    except FileNotFoundError:
+        st.error(f"File '{DEFAULT_CSV}' tidak ditemukan. Upload dataset CSV melalui sidebar "
+                 "atau letakkan file tersebut satu folder dengan app.py.")
+        return
     except Exception as e:
         st.error(f"Gagal memproses dataset: {e}")
         return
 
+    # ---------------- 1. Ringkasan Data ----------------
     st.subheader("1. Ringkasan Data")
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Jumlah pelanggan", f"{len(df):,}")
@@ -159,6 +202,7 @@ try:
     with st.expander("Lihat sampel data setelah cleaning"):
         st.dataframe(df.head(20), use_container_width=True)
 
+    # ---------------- 2. EDA ----------------
     st.subheader("2. Exploratory Data Analysis")
     col1, col2 = st.columns(2)
     with col1:
@@ -177,45 +221,44 @@ try:
 
     churn_cols = ["Contract", "PaymentMethod", "TenureGroup", "InternetService"]
     available = [c for c in churn_cols if c in df.columns]
-    fig, axes = plt.subplots(1, len(available), figsize=(5 * len(available), 4))
-    if len(available) == 1:
-        axes = [axes]
-    for ax, col in zip(axes, available):
-        rates = (df.groupby(col, observed=True)["ChurnFlag"].mean() * 100).sort_values()
-        rates.plot.barh(ax=ax, color="#2e86ab")
-        ax.set_title(f"Churn Rate per {col} (%)")
-        ax.set_xlabel("Churn rate (%)")
-    plt.tight_layout()
-    st.pyplot(fig)
-    plt.close(fig)
+    if available:
+        fig, axes = plt.subplots(1, len(available), figsize=(5 * len(available), 4))
+        axes = np.atleast_1d(axes)
+        for ax, col in zip(axes, available):
+            rates = (df.groupby(col, observed=True)["ChurnFlag"].mean() * 100).sort_values()
+            rates.plot.barh(ax=ax, color="#2e86ab")
+            ax.set_title(f"Churn Rate per {col} (%)")
+            ax.set_xlabel("Churn rate (%)")
+            ax.set_ylabel("")
+        plt.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
 
+    # ---------------- 3. Evaluasi k ----------------
     st.subheader("3. Evaluasi Jumlah Cluster")
+    k_values = tuple(range(2, min(9, len(df))))
     with st.spinner("Menghitung elbow dan silhouette score..."):
-        score_rows = []
-        for candidate_k in range(2, min(7, len(df))):
-            model = KMeans(n_clusters=candidate_k, random_state=42, n_init=10)
-            labels = model.fit_predict(X)
-            score_rows.append({
-                "k": candidate_k,
-                "inertia": model.inertia_,
-                "silhouette": silhouette_score(X, labels)
-            })
-    scores = pd.DataFrame(score_rows)
+        scores = evaluate_k(X, k_values)
+
     fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-    axes[0].plot(scores.k, scores.inertia, "o-")
+    axes[0].plot(scores["k"], scores["inertia"], "o-")
     axes[0].set_title("Elbow (Inertia)")
     axes[0].set_xlabel("Jumlah cluster (k)")
-    axes[1].plot(scores.k, scores.silhouette, "o-", color="#e4572e")
+    axes[1].plot(scores["k"], scores["silhouette"], "o-", color="#e4572e")
     axes[1].set_title("Silhouette Score")
     axes[1].set_xlabel("Jumlah cluster (k)")
     plt.tight_layout()
     st.pyplot(fig)
     plt.close(fig)
-    st.dataframe(scores.round(3), use_container_width=True)
-    chosen_silhouette = scores.loc[scores.k.eq(k), "silhouette"]
-    if not chosen_silhouette.empty:
-        st.caption(f"Silhouette untuk k={k}: {chosen_silhouette.iloc[0]:.3f}. Nilai sekitar 0,36 menunjukkan pemisahan cluster sedang, bukan batas yang mutlak.")
 
+    st.dataframe(scores.round(3), use_container_width=True)
+    chosen = scores.loc[scores["k"].eq(k), "silhouette"]
+    if not chosen.empty:
+        val = chosen.iloc[0]
+        st.caption(f"Silhouette untuk k={k}: {val:.3f} ({silhouette_label(val)}). "
+                   "Nilai ini bukan batas yang mutlak.")
+
+    # ---------------- 4. Peta segmen ----------------
     st.subheader("4. Peta dan Proporsi Segmen")
     col1, col2 = st.columns([1.5, 1])
     with col1:
@@ -232,8 +275,10 @@ try:
         plt.close(fig)
     st.caption(f"Varians yang dijelaskan PCA 2D: {pca.explained_variance_ratio_.sum():.1%}")
 
+    # ---------------- 5. Profil segmen ----------------
     st.subheader("5. Profil Segmen")
     st.dataframe(prof.round(2), use_container_width=True)
+
     order = prof.sort_values("Churn_Rate", ascending=False).index
     fig, axes = plt.subplots(1, 3, figsize=(16, 4))
     sns.barplot(x=prof.loc[order, "Churn_Rate"], y=order, ax=axes[0], color="#e4572e")
@@ -242,9 +287,8 @@ try:
     axes[1].set_title("Rata-rata Tagihan Bulanan ($)")
     sns.barplot(x=prof.loc[order, "Revenue_Bulanan"], y=order, ax=axes[2], color="#6a994e")
     axes[2].set_title("Total Revenue Bulanan ($)")
-    for ax in axes[1:]:
+    for ax in axes:
         ax.set_ylabel("")
-    axes[0].set_ylabel("")
     plt.tight_layout()
     st.pyplot(fig)
     plt.close(fig)
@@ -256,37 +300,42 @@ try:
     fig, ax = plt.subplots(figsize=(11, 4))
     sns.heatmap(scaled_heat, annot=heat.round(1), fmt="", cmap="YlOrRd", cbar=False, ax=ax)
     ax.set_title("Profil Segmen (warna relatif, angka nilai asli)")
+    ax.set_ylabel("")
     st.pyplot(fig)
     plt.close(fig)
 
+    # ---------------- 6. Interpretasi ----------------
     st.subheader("6. Interpretasi dan Rekomendasi")
     for name, row in prof.sort_values("Churn_Rate", ascending=False).iterrows():
         with st.container(border=True):
             st.markdown(f"**{name}**")
             a, b, c, d = st.columns(4)
-            a.metric("Pelanggan", f"{int(row.Pelanggan):,}", f"{row.Pct_Pelanggan:.1f}%")
-            b.metric("Churn", f"{row.Churn_Rate:.1f}%")
-            c.metric("Tagihan rata-rata", f"${row.Tagihan_Bulanan:.0f}/bln")
-            d.metric("Tenure rata-rata", f"{row.Tenure_Rata2:.0f} bulan")
+            a.metric("Pelanggan", f"{int(row['Pelanggan']):,}", f"{row['Pct_Pelanggan']:.1f}%")
+            b.metric("Churn", f"{row['Churn_Rate']:.1f}%")
+            c.metric("Tagihan rata-rata", f"${row['Tagihan_Bulanan']:.0f}/bln")
+            d.metric("Tenure rata-rata", f"{row['Tenure_Rata2']:.0f} bulan")
             st.write(recommendation(name))
 
+    # ---------------- 7. Kesimpulan ----------------
     st.subheader("7. Kesimpulan")
     st.markdown("""
-    - Prioritaskan retensi pada segmen dengan churn tertinggi.
-    - Segmen dengan tenure dan tagihan tinggi berpotensi memberi kontribusi revenue besar dan perlu dijaga.
-    - Segmen tanpa internet dapat menjadi sasaran cross-sell paket internet entry-level.
-    - Segmentasi bersifat deskriptif: hubungan segmen dan churn merupakan asosiasi, bukan bukti sebab-akibat.
-    - Hasil penamaan segmen berbasis aturan otomatis dan perlu ditinjau kembali ketika fitur atau nilai k diubah.
-    """)
+- Prioritaskan retensi pada segmen dengan churn tertinggi.
+- Segmen dengan tenure dan tagihan tinggi berpotensi memberi kontribusi revenue besar dan perlu dijaga.
+- Segmen tanpa internet dapat menjadi sasaran cross-sell paket internet entry-level.
+- Segmentasi bersifat deskriptif: hubungan segmen dan churn merupakan asosiasi, bukan bukti sebab-akibat.
+- Hasil penamaan segmen berbasis aturan otomatis dan perlu ditinjau kembali ketika fitur atau nilai k diubah.
+""")
 
+    # ---------------- 8. Download ----------------
     st.subheader("8. Download Hasil Segmentasi")
     export = seg.drop(columns=["PC1", "PC2"])
     st.download_button(
         "⬇️ Download telco_segmented.csv",
         data=export.to_csv(index=False).encode("utf-8-sig"),
         file_name="telco_segmented.csv",
-        mime="text/csv"
+        mime="text/csv",
     )
+
 
 if __name__ == "__main__":
     main()
