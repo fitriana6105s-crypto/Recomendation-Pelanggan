@@ -133,7 +133,7 @@ with st.sidebar:
         k = st.slider("Jumlah cluster (k)", min_value=2, max_value=8, value=4)
         st.caption("Fitur churn tidak digunakan dalam pembentukan cluster; churn hanya untuk evaluasi profil.")
 
-    data_source = uploaded if uploaded is not None else "telco_churn.csv"
+data_source = uploaded if uploaded is not None else "telco_churn.csv"
 
     try:
         df = prepare_data(data_source)
